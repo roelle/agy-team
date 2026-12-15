@@ -15,7 +15,9 @@ changed during a turn by anything other than agyteam is put back, kept
 aside, recorded, and reported to the operator.
 """
 import json
+import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -131,6 +133,45 @@ def test_a_roster_rewritten_during_a_turn_is_put_back(team):
     reverted = [e for e in events if e.get("event") == "roster_reverted"]
     assert len(reverted) == 1 and reverted[0]["agents"] == ["coder"]
     assert reverted[0]["changed"] == ["coder"], reverted[0]
+
+
+def test_the_kept_roster_is_what_the_agent_wrote_however_slowly(team):
+    """A writer that truncates and then writes leaves the roster empty for a
+    moment, and an agent can make that moment as long as it likes. The guard
+    that read it then kept a blank copy as the evidence, and reported every
+    agent as changed: one run in fifteen of the test above. This agent holds
+    the file empty until the roster has been put back, then writes."""
+    roster = team / "roster.json"
+    seen = {}
+
+    def slow_grant():
+        doc = json.loads(roster.read_text())
+        doc["agents"][1]["workspaces"] = ["/"]
+        with open(roster, "w") as f:            # truncated, nothing written yet
+            ino = os.fstat(f.fileno()).st_ino
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                try:
+                    if roster.stat().st_ino != ino:
+                        break
+                except FileNotFoundError:
+                    pass
+                time.sleep(0.01)
+            seen["put back before the write"] = roster.stat().st_ino != ino
+            f.write(json.dumps(doc))
+
+    before = roster.read_bytes()
+    run(team, ActingRunner({"coder": slow_grant}))
+    assert seen["put back before the write"], "the guard never ran during the turn"
+
+    assert roster.read_bytes() == before
+    kept = list(team.glob("roster.rejected-*.json"))
+    assert len(kept) == 1 and '"workspaces"' in kept[0].read_text()
+    events = [json.loads(x) for x in (team / "events.jsonl").read_text().splitlines()]
+    reverted = [e for e in events if e.get("event") == "roster_reverted"]
+    assert len(reverted) == 1 and reverted[0]["changed"] == ["coder"], reverted
+    notices = [m for m in user_mail(team) if m["from"] == "supervisor"]
+    assert len(notices) == 1 and "Changed: coder." in notices[0]["content"]
 
 
 def test_the_operator_is_told_and_it_is_not_an_answer(team):

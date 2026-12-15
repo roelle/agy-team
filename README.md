@@ -453,8 +453,9 @@ enforced by capability, not prose.
   `roster.json`, so the supervisor keeps the roster it accepted. A change made
   while an agent's turn is running, and not written by agyteam itself
   (`lifecycle`, the roster admin tools), is put back. The rejected version is
-  kept as `roster.rejected-<time>.json`, a `roster_reverted` event names the
-  agents that were running, and you get a `blocker` message. A change made
+  kept as `roster.rejected-<time>.json`; once the turns that were running
+  have ended, a `roster_reverted` event names those agents and what changed,
+  and you get a `blocker` message. A change made
   while no turn runs is yours and is adopted. Each write is recorded by hash
   in `roster_history.jsonl`. This came from a test agent given no permissions:
   it was refused an edit, built the roster's path in pieces, granted itself
@@ -1665,7 +1666,7 @@ Releases follow [Semantic Versioning](https://semver.org/), tagged
 in [RELEASING.md](RELEASING.md). Pin a tag rather than `main`:
 
 ```bash
-pip install "agyteam @ git+https://github.com/roelle/agy-team.git@v3.27.1"
+pip install "agyteam @ git+https://github.com/roelle/agy-team.git@v3.27.2"
 python -m agyteam.supervisor --version
 ```
 

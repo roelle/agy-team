@@ -7,6 +7,22 @@ the README for what counts as the public surface.
 
 ## [Unreleased]
 
+## [3.27.2] - 2026-12-14
+
+### Fixed
+- **The rejected roster kept as evidence could be blank.** When an agent
+  rewrote roster.json during its turn, the guard sometimes read the file in
+  the moment between the agent emptying it and writing it, and kept that
+  empty read as `roster.rejected-<time>.json`, reporting every agent as
+  changed. The roster was still put back each time, so no agent kept a
+  permission it granted itself; what was lost was the record of what it
+  granted, and an agent that held the file empty on purpose could lose it
+  every time. The guard now sets the file itself aside (a hard link) before
+  putting the roster back, so whatever the agent goes on writing lands in
+  the kept copy, and it reports the change once the turn has ended. Measured:
+  the guard test failed about one run in fifteen; a new test that holds the
+  roster empty until it is put back failed every time before and passes now.
+
 ## [3.27.1] - 2026-11-03
 
 ### Fixed
@@ -695,7 +711,8 @@ MCP memory server.
 ## [1.0] - 2026-09-08
 Milestone tag (pre-semver).
 
-[Unreleased]: https://github.com/roelle/agy-team/compare/v3.27.1...HEAD
+[Unreleased]: https://github.com/roelle/agy-team/compare/v3.27.2...HEAD
+[3.27.2]: https://github.com/roelle/agy-team/compare/v3.27.1...v3.27.2
 [3.27.1]: https://github.com/roelle/agy-team/compare/v3.27.0...v3.27.1
 [3.27.0]: https://github.com/roelle/agy-team/compare/v3.26.0...v3.27.0
 [3.26.0]: https://github.com/roelle/agy-team/compare/v3.25.0...v3.26.0

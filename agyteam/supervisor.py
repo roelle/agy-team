@@ -706,12 +706,14 @@ class Supervisor:
         self._owns_ledger = not inspect_only and not self._team_driven_elsewhere()
         if self._owns_ledger:
             self._load_ledger()
-        # The roster as last accepted, and who has had a turn end since the
-        # roster was last checked; see _guard_roster.
+        # The roster as last accepted, who has had a turn end since the
+        # roster was last checked, and the rosters put back but not yet
+        # reported; see _guard_roster.
         self._roster_path = self.team_dir / "roster.json"
         self._roster_pin = self._read_roster()
         self._roster_history_at = roster_lib.history_size(self._roster_path)
         self._roster_touched: set[str] = set()
+        self._roster_rejected: list[dict] = []
 
     def _user_mail_count(self) -> int | None:
         """How much mail the user is holding. None if peek is unsupported."""
@@ -1190,6 +1192,33 @@ class Supervisor:
         except OSError:
             return None
 
+    def _keep_rejected(self, cur: bytes) -> Path | None:
+        """Set the rejected roster aside: the file itself, not a copy of it.
+
+        A writer that truncates and then writes, as most do, leaves the file
+        empty or half there for a moment, and an agent can make that moment
+        as long as it likes. A copy taken then was blank, about one guard in
+        fifteen in the test that rewrites the roster from a turn. A link is the
+        file the writer is writing: once the roster is replaced whole, the
+        rest of what it writes lands here, and the report waits for its turn
+        to end (_report_rejected).
+        """
+        stamp = time.strftime('%Y%m%d-%H%M%S')
+        for n in range(100):
+            kept = self.team_dir / f"roster.rejected-{stamp}{f'-{n}' if n else ''}.json"
+            try:
+                os.link(self._roster_path, kept)
+                return kept
+            except FileExistsError:
+                continue
+            except OSError:
+                break
+        try:                        # no hard links here: a copy is what there is
+            kept.write_bytes(cur)
+            return kept
+        except OSError:
+            return None
+
     def _pin_roster(self) -> None:
         """Accept the roster as it is now: the operator just started us."""
         self._roster_pin = self._read_roster()
@@ -1204,6 +1233,7 @@ class Supervisor:
         """Adopt a roster change that can be accounted for; revert any other."""
         busy = sorted(set(self.inflight) | self._roster_touched)
         self._roster_touched = set()
+        self._report_rejected()
         cur, pin = self._read_roster(), self._roster_pin
         if cur == pin:
             return
@@ -1223,14 +1253,7 @@ class Supervisor:
             self._roster_history_at = roster_lib.history_size(self._roster_path)
             return
 
-        changed = roster_lib.changed_entries(pin, cur)
-        kept = None
-        if cur is not None:
-            kept = self.team_dir / f"roster.rejected-{time.strftime('%Y%m%d-%H%M%S')}.json"
-            try:
-                kept.write_bytes(cur)
-            except OSError:
-                kept = None
+        kept = self._keep_rejected(cur) if cur is not None else None
         try:
             _rewrite(self._roster_path, pin)
         except OSError as e:
@@ -1238,14 +1261,36 @@ class Supervisor:
                       f"be put back: {e}]")
             return
         who = ", ".join(busy)
+        self._log(f"[WARNING: roster.json changed while {who} had a turn running; put back]")
+        self._roster_rejected.append({"agents": busy, "pin": pin, "cur": cur, "kept": kept,
+                                      "turns": list(self.inflight.values())})
+        self._report_rejected()
+
+    def _report_rejected(self, final: bool = False) -> None:
+        """Record and report each roster put back, once the turns that were
+        running when it was have ended: until then the kept file may still
+        be being written. `final` reports what is left, as it stands."""
+        for r in list(self._roster_rejected):
+            if not final and any(t is u for t in r["turns"] for u in self.inflight.values()):
+                continue
+            self._roster_rejected.remove(r)
+            kept, cur = r["kept"], r["cur"]
+            if kept is not None:
+                try:
+                    cur = kept.read_bytes()
+                except OSError:
+                    pass
+            self._roster_reported(r["agents"], roster_lib.changed_entries(r["pin"], cur), kept)
+
+    def _roster_reported(self, busy: list[str], changed: list[str], kept: Path | None) -> None:
+        who = ", ".join(busy)
         what = ", ".join(changed) or "the file"
         try:
             self.observer.record_event("roster_reverted", agents=busy, changed=changed,
                                        rejected=str(kept) if kept else None)
         except Exception:
             pass
-        self._log(f"[WARNING: roster.json changed while {who} had a turn running "
-                  f"({what}); put back]")
+        self._log(f"[roster.json put back while {who} had a turn running: changed {what}]")
         text = (f"roster.json was changed while {who} had a turn running, and "
                 f"agyteam did not write the change, so it has been put back. "
                 f"Changed: {what}. "
@@ -3625,6 +3670,8 @@ class Supervisor:
         )
 
     def close(self):
+        if getattr(self, "_roster_rejected", None):
+            self._report_rejected(final=True)
         for pool in (getattr(self, "_pool", None), getattr(self, "_bg", None)):
             if pool is not None:
                 pool.shutdown(wait=False, cancel_futures=True)
